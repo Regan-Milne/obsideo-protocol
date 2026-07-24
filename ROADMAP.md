@@ -4,6 +4,8 @@ What's shipped, what's in flight, what's deliberately not on the list.
 
 This file is durable but not exhaustive. Specific in-flight work is sketched here; concrete commit-level state lives in the component repos.
 
+Last updated: 2026-07-24. If a date-stamped claim below disagrees with the live service surfaces (obsideo.io/terms, obsideo.io/llms.txt), the more recently dated source wins and this file needs a refresh.
+
 ---
 
 ## v2 — End-to-end encryption (current)
@@ -24,21 +26,32 @@ The principle: a coordinator-issued instruction to delete or modify customer dat
 
 Subprojects:
 
-### Customer-signed deletes
-Replace coordinator-authorized deletes with customer-signed delete attestations. The customer's SDK signs a delete request with their account key; the coordinator forwards the signed request to providers; providers verify the signature locally before unlinking. The coordinator never holds the authority to delete on its own — it can only relay and acknowledge.
+### Delete authority (milestone shipped 2026-07-23; signature scheme still in flight)
+**Shipped:** the coordinator's administrative object-delete path has been removed entirely (deployed to production 2026-07-23 and verified: the admin delete route no longer exists). Deletes are authorized only by the customer's account credentials. The platform cannot destroy a live customer object unilaterally.
 
-The provider-side verification (Phase 1 of the retention-authority work) is code-complete in the provider codebase and pending deployment. The coordinator-side authorization model is being rewritten to remove the legacy coord-signed delete path.
+**Still in flight:** the full customer-signed delete scheme, where the customer's SDK signs each delete with their account key and providers verify the signature locally before unlinking. Provider-side verification code exists; fleet deployment and SDK emission of signed deletes are pending. Until then, deletes are credential-authorized, not signature-gated, and the live terms and agents.md say exactly that.
 
-### Provider-side garbage collection of non-contracted data
-The economic model pays providers on paid-tier customer data they can prove they're holding. Non-contracted data (testdrive accounts, expired subscriptions, anonymous uploads if any) earns nothing. The provider should be able to set its own retention window for non-contracted data and clean it up locally when the window expires — without coordinator involvement.
+### Provider-side garbage collection of non-contracted data (shipped)
+The economic model pays providers on customer data they can prove they're holding. Non-contracted data earns nothing, so the provider cleans it up locally, without coordinator involvement.
 
-This respects the v3 principle (the provider acts on its own hardware on its own schedule) while giving operators a way to keep their footprint to data that's actually paying. Configuration target: a single retention duration in the provider config file. In design.
+**Shipped:** the provider binary garbage-collects aged non-contracted data, with a recheck pass and a quarantine hold before anything is reclaimed, so a transient bookkeeping error cannot turn into an immediate deletion. Live on the fleet since June 2026. This respects the v3 principle: the provider acts on its own hardware on its own schedule.
 
-### Sovereign recovery formalization
-A customer with their account key, their recovery manifest, and any one live provider holding their data should be able to recover that data without coordinator involvement. A working version of this exists for v2; v3 formalizes the protocol and extends it to include delete authorization paths that don't depend on coordinator availability.
+### Sovereign recovery (bounded version shipped; durable version in active development)
+A customer with their account key, their recovery manifest, and any one live provider holding their data should be able to recover that data without coordinator involvement.
 
-### Reconciliation service
-Closes the gap between what the coordinator thinks providers hold and what they actually hold. Detects three failure modes: phantom uploads (registered but never landed on any provider), under-replicated objects (fewer holders than the customer's replication factor), and verified-but-data-gone (coordinator's record diverged from provider reality). Steps 1–3c are deployed; steps 4–9 are in flight. The provider-side replication client is the gating piece.
+**Shipped today:** a bounded evacuation path. The SDK maintains a local recovery bundle (recovery manifest, cached signed provider directory, pre-fetched download authorizations), and the evacuation tool pulls ciphertext directly from providers using it. This works for the validity window of the most recent pre-fetched authorizations: a bounded bridge, not an indefinite capability. The live customer terms (obsideo.io/terms, section 7) state this limitation in plain language.
+
+**In active development:** durable coordinator-independent recovery, where the customer signs their own download authorizations and providers verify them locally against ownership records written at upload time, with no expiring coordinator-issued material anywhere in the path. The protocol and provider-side implementation exist and have been validated end to end in a coordinator-stopped local network; fleet deployment is the remaining work.
+
+### Provider-signed challenge responses (in flight, design locked 2026-07)
+Today, challenge proofs are issued and recorded by the coordinator; customers cannot independently verify them, and the live site says so plainly. The next step gives every provider a signing identity so challenge responses are provider-signed: proof records become attributable artifacts a customer can retain and verify against a published provider public key. Publication of a transparency log is deliberately deferred until the signing foundation is real; the claim this work targets is "provider-signed and independently verifiable," not "trustless."
+
+### Reconciliation (deployed as a continuous loop; classification refinement ongoing)
+Closes the gap between what the coordinator thinks providers hold and what they actually hold.
+
+**Deployed:** continuous challenge-driven divergence detection (every believed placement is re-challenged on a continuous cycle, so a record that a provider never actually held fails its next challenge), automatic pruning of phantom placement records, and automatic re-replication back to the replication factor by the rebalancer, which runs continuously and at coordinator start. Placement healing prefers failure-domain diversity when the fleet allows it. This loop has operated in production through real provider failures and a full provider fan-out.
+
+**Ongoing:** a single canonical accounting classifier for every byte bucket (contracted, lapsed, ghost, orphan), so that coordinator bookkeeping divergence is cleanly separated from actual data loss in failure records. Today the failure statistics mix the two, which is why no headline pass-rate figure is published on the live site.
 
 ---
 

@@ -37,11 +37,13 @@ If you want to run a storage provider, see the operator setup in the provider re
 
 ## Status
 
-**v2 (current):** End-to-end encryption is shipped and definitional. The coordinator has no path to plaintext. Providers run on operator hardware with customer-held keys.
+**v2 (current):** End-to-end encryption is shipped and definitional, in two modes: managed (the SDK encrypts client-side) and external (the customer's own E2EE layer encrypts; shipped 2026-05). The coordinator has no path to plaintext in either mode.
 
-**v3 (in flight):** Removing residual coordinator authority over user data — customer-signed deletes, provider-driven garbage collection of non-contracted data, sovereign recovery formalization. See [ROADMAP.md](ROADMAP.md) for current state.
+**v3 (in flight, partially shipped):** Removing residual coordinator authority over user data. Shipped so far: the coordinator's administrative delete path was removed in production on 2026-07-23 (deletes are authorized only by the customer's account credentials), and provider-side garbage collection of non-contracted data is live on the fleet. Still in flight: fully signature-gated deletes, durable coordinator-independent recovery (a bounded evacuation path ships today), and provider-signed challenge responses. See [ROADMAP.md](ROADMAP.md) for current state per item.
 
-This is alpha software running a small live network. Operators and customers are real; data is real; the design surface is still moving in a few corners (notably v3 deletion authorization and provider-side configuration). Where things are unsettled, the docs say so explicitly.
+This is alpha software running a small live network. Operators and customers are real; data is real; the design surface is still moving in a few corners (notably the v3 signature-gated delete scheme and proof attributability). Where things are unsettled, the docs say so explicitly, and the live service surfaces (obsideo.io/terms, obsideo.io/llms.txt, obsideo.io/agents.md) state current limitations in plain language.
+
+Docs freshness note: this repository is updated in batches. The dated statements above were verified against the deployed production system on 2026-07-24.
 
 ---
 

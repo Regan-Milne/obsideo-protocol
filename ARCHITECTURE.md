@@ -2,7 +2,7 @@
 
 This document describes how Obsideo Drive works: the components, the protocol they speak, and the design principles that constrain what each one is allowed to do. It is the single canonical reference for the system's design. If something here disagrees with another doc in this repo or elsewhere, this doc is right and the other one needs updating.
 
-**Status:** v2 (end-to-end encryption) is current. v3 (no unilateral coordinator authority over user data) is partially shipped; full delivery is in progress. See [ROADMAP.md](ROADMAP.md) for what's done and what's next.
+**Status:** v2 (end-to-end encryption) is current. v3 (no unilateral coordinator authority over user data) is partially shipped; the coordinator's administrative delete path was removed in production on 2026-07-23, and the remaining v3 work is tracked in [ROADMAP.md](ROADMAP.md). Last updated: 2026-07-24.
 
 ---
 
@@ -44,7 +44,7 @@ A consequence of v3 is **sovereign recovery**: a customer with their own keys, t
 
 ### Coordinator
 
-**What it does.** Allocates placements (decides which providers hold each new upload), runs the verification challenger every 4 hours, settles per-cycle storage payments, accepts customer-signed delete requests, tracks accounts and quotas, exposes admin and operator endpoints for fleet management.
+**What it does.** Allocates placements (decides which providers hold each new upload), runs the verification challenger on a continuous cycle (a full pass targets roughly every 4 hours), settles per-cycle storage payments, accepts customer-authorized delete requests, tracks accounts and quotas, exposes admin and operator endpoints for fleet management.
 
 **What it does not do.** Hold customer keys. See plaintext. Run code on provider machines. Authorize deletes on its own. Sit in the data path between customer and provider.
 
@@ -70,7 +70,14 @@ A consequence of v3 is **sovereign recovery**: a customer with their own keys, t
 
 ## 4. Encryption model
 
-A customer holds two keys: an account key (long-lived, identifies them to the network for billing) and a per-object data key (random, unique per upload).
+Two supported modes, chosen at account creation and immutable for the account's lifetime:
+
+- **Managed mode** (the default, described below): the SDK encrypts client-side using customer-held keys. The ends of the E2E path are the SDK on each side.
+- **External mode** (shipped 2026-05): the customer hands the SDK bytes already encrypted by their own E2EE layer; the SDK chunks, content-addresses, and replicates without encrypting or decrypting. Client-side encryption in this mode is enforced by a working agreement, not by code: the customer accepts an attestation at onboarding, and the same language is anchored in the customer terms of service (obsideo.io/terms, section 4).
+
+Both modes preserve the load-bearing property: the coordinator cannot decrypt customer data, because keys never enter Obsideo's systems in either mode.
+
+In managed mode, a customer holds two keys: an account key (long-lived, identifies them to the network for billing) and a per-object data key (random, unique per upload).
 
 ```
 Upload:
@@ -107,15 +114,15 @@ When a customer uploads an object:
 4. Providers acknowledge receipt; the coordinator marks the object as held by those providers.
 5. The default replication factor is 3. Customers can set lower (down to 1) at upload time by specifying `replication_factor`; the coordinator caps the upper bound.
 
-Provider selection does not currently weight by score, latency, or any quality signal beyond active-and-heartbeating. The system assumes that operator economic incentives plus the challenge protocol filter out bad providers without the coordinator needing a placement-time scoring layer.
+Provider selection prefers failure-domain diversity when the fleet allows it: a soft cap of one replica per declared failure domain, with graceful fallback when there are fewer domains than replicas (shipped 2026-07). Operator and facility independence of replicas is therefore preferred, not guaranteed; the live site says so explicitly. Beyond domain awareness, selection does not weight by score or latency; the system assumes operator economic incentives plus the challenge protocol filter out bad providers without a placement-time scoring layer.
 
-When a provider goes offline (no heartbeat for the stale threshold) or fails challenges repeatedly, its placements become candidates for reconciliation: the coordinator notes the drift, and provider-driven replication client work pulls the affected objects to a healthy provider. This work is in progress; see [ROADMAP.md](ROADMAP.md).
+When a provider goes offline (no heartbeat for the stale threshold) or fails challenges repeatedly, the drift is detected by the continuous challenge cycle, phantom placement records are pruned, and the coordinator's rebalancer re-replicates affected objects to healthy providers automatically (deployed; runs continuously and at coordinator start, with cross-domain preference). See the reconciliation entry in [ROADMAP.md](ROADMAP.md) for what remains.
 
 ---
 
 ## 6. Challenge protocol
 
-Every four hours, the coordinator runs a challenger pass: for each (provider, object) pair the coordinator believes is held, it issues a challenge.
+The coordinator runs the challenger as a continuous streaming cycle (a full pass over the network targets roughly every 4 hours): for each (provider, object) pair the coordinator believes is held, it issues a challenge.
 
 ```
 Challenge:
@@ -138,17 +145,19 @@ A failed challenge does not by itself trigger eviction. A pattern of failures ov
 
 Two revenue streams. Both go to providers; the coordinator earns nothing per-byte.
 
-**Storage credit (per passing challenge).** Every 4-hour challenger cycle, for each (provider, object) where the challenge passed and the object's account is paid-tier and active:
+**Storage credit (per passing challenge).** Every challenger cycle, for each (provider, object) where the challenge passed and the object's account is paid-tier and active:
 
 ```
-credit = object_size × $3/TB/month × 4h
+credit = object_size × provider_rate × cycle_duration
 ```
+
+The provider rate is contractual per operator: founding providers are grandfathered at $3/TB/month; the target band for new providers is lower.
 
 A failed challenge that cycle yields zero credit. Partial credit doesn't exist; the protocol doesn't try to estimate "how much of the object was held." Either the proof verifies or it doesn't.
 
 **Customer egress.** Per byte served on a customer download (rate TBD; egress payment is on the design map). Replication pulls between providers don't count — those are network-maintenance traffic, not compensated.
 
-Settlement is per cycle (4 hours), denominated in USDC on Noble. Providers configure a Noble withdrawal address and call the operator API to request payouts.
+Settlement is per challenger cycle, denominated in USDC on Noble. Providers configure a Noble withdrawal address and call the operator API to request payouts.
 
 A few intentional non-features: there is no separate score variable that decays and recovers; there is no 24-hour billing tick (settlement is challenger-coupled); there is no `storage_time` mode that accrues regardless of verification. The model is "prove it, get paid; don't, don't."
 
@@ -160,10 +169,10 @@ What each party can and cannot do, given the design as built:
 
 ### Coordinator operator
 - ✅ Can: see object metadata (sizes, merkle roots, providers, accounts, payment ledger). Issue tokens authorizing operations. Run the challenger. Settle payments. Reject placements (an account can be denied service).
-- ❌ Cannot: decrypt customer data (no keys). Modify ciphertext (held by providers). Delete customer data without a customer signature (v3 target — see Roadmap). Be on the byte path between customer and provider (architectural).
+- ❌ Cannot: decrypt customer data (no keys). Modify ciphertext (held by providers). Delete customer objects through any administrative path (the coordinator's admin delete route was removed in production 2026-07-23; deletes require the customer's account credentials, and signature-gated deletes remain the v3 target, see Roadmap). Be on the byte path between customer and provider (architectural).
 
 ### Storage provider operator
-- ✅ Can: read ciphertext bytes. Delete or corrupt local data on their own hardware (and lose payments on it). Refuse to serve. Run the binary anywhere. Configure local retention for non-contracted data.
+- ✅ Can: read ciphertext bytes. Delete or corrupt local data on their own hardware (and lose payments on it). Refuse to serve. Run the binary anywhere. Prune non-contracted data via the binary's built-in garbage collection (recheck plus quarantine hold before reclaim).
 - ❌ Cannot: decrypt without the customer's data key. See file names, paths, or metadata beyond what the merkle root and tokens reveal. Forge a challenge proof for data they don't hold (cryptographically prevented). Receive payment for objects they can't prove they're holding.
 
 ### Customer
